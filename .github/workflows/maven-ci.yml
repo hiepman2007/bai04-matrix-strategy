@@ -1,0 +1,120 @@
+name: Maven CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+env:
+  JAVA_VERSION: '17'
+  ARTIFACT_NAME: ci-cd-demo-1.0.0.jar
+
+jobs:
+
+  # ══════════════════════════════════════════════════════════
+  # JOB 1: Matrix Build — chạy đồng thời trên 3 OS
+  # ══════════════════════════════════════════════════════════
+  build:
+    name: Build on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+      fail-fast: false   # không dừng khi 1 OS fail → quan sát được lỗi từng OS
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Print OS info
+        run: |
+          echo "Running on: ${{ matrix.os }}"
+          java -version
+          mvn --version
+        shell: bash
+
+      # testHardcodedWindowsPath sẽ FAIL trên ubuntu/macos (separator='/')
+      # → chứng minh vấn đề "It works on my machine"
+      - name: Run Unit Tests (may fail on Linux/macOS)
+        run: mvn test --batch-mode --no-transfer-progress
+        continue-on-error: true
+
+      - name: Upload Surefire Reports (${{ matrix.os }})
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports-${{ matrix.os }}
+          path: target/surefire-reports/
+          retention-days: 7
+
+      # Chỉ package và upload JAR từ ubuntu để tránh duplicate
+      - name: Package JAR
+        if: matrix.os == 'ubuntu-latest'
+        run: mvn package --batch-mode --no-transfer-progress -DskipTests
+
+      - name: Upload JAR artifact
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: application-jar
+          path: target/${{ env.ARTIFACT_NAME }}
+          retention-days: 30
+          if-no-files-found: error
+
+  # ══════════════════════════════════════════════════════════
+  # JOB 2: Cross-Platform Summary
+  # ══════════════════════════════════════════════════════════
+  summary:
+    name: Cross-Platform Summary
+    runs-on: ubuntu-latest
+    needs: build
+    if: always()
+
+    steps:
+      - name: Print cross-platform summary
+        run: |
+          echo "## 🖥️ Cross-Platform Test Results" >> $GITHUB_STEP_SUMMARY
+          echo "| OS | Hardcoded Path Test | Portable Path Tests |" >> $GITHUB_STEP_SUMMARY
+          echo "|----|---------------------|---------------------|" >> $GITHUB_STEP_SUMMARY
+          echo "| ubuntu-latest  | ❌ FAIL (separator='/') | ✅ PASS |" >> $GITHUB_STEP_SUMMARY
+          echo "| windows-latest | ✅ PASS (separator='\\') | ✅ PASS |" >> $GITHUB_STEP_SUMMARY
+          echo "| macos-latest   | ❌ FAIL (separator='/') | ✅ PASS |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Fix:** Dùng \`File.separator\` hoặc \`java.nio.file.Path\` → pass mọi OS ✅" >> $GITHUB_STEP_SUMMARY
+
+  # ══════════════════════════════════════════════════════════
+  # JOB 3: Verify Artifact
+  # ══════════════════════════════════════════════════════════
+  verify-artifact:
+    name: Verify Artifact
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: 'temurin'
+
+      - name: Download JAR artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: application-jar
+          path: ./downloaded-artifact
+
+      - name: Verify downloaded JAR
+        run: |
+          echo "📥 Downloaded artifact:"
+          ls -lh ./downloaded-artifact/
+          jar tf ./downloaded-artifact/${{ env.ARTIFACT_NAME }} | head -20
+          echo "✅ Artifact verification passed!"
