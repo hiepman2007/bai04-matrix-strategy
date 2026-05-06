@@ -1,4 +1,4 @@
-package main.java.com.demo;
+package com.demo;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
